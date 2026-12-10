@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
-from .facts import GRADED_FACTS
+from .language import ENUMS, resolve
 
 REASONS = {
     "account takeover": "ACCOUNT_TAKEOVER",
@@ -29,18 +29,6 @@ COMPARISONS = (
     (r"more than (-?\d+)", "gt"),
     (r"less than (-?\d+)", "lt"),
 )
-SIMPLE_FACTS = {
-    "amount": "event.amount", "available balance": "account.balance",
-    "account balance": "account.balance", "transfer rail": "event.rail",
-    "rail": "event.rail", "memo": "event.memo", "merchant country": "event.merchant.country",
-    "merchant category": "event.merchant.category", "biller category": "event.biller_category",
-    "customer segment": "event.customer.segment", "customer's segment": "event.customer.segment",
-    "age band": "event.customer.age_band", "home city": "event.customer.home_geo",
-    "account age in days": "event.customer.account_age_days",
-    "days since the customer's last activity": "event.customer.last_active_days",
-    "hour in dhaka": "txn.hour", "payee is new": "counterparty.is_new",
-    "whether the payee is new": "counterparty.is_new",
-}
 OPERATORS = {"eq", "neq", "gt", "gte", "lt", "lte", "in", "not_in", "contains_any", "is_missing"}
 
 
@@ -60,67 +48,63 @@ def dequote(text):
 
 
 def local_leaf(text):
-    wording = dequote(text).casefold()
-    if re.search(r"\b(?:payee|beneficiary)\b.*\bnever paid\b", wording):
-        return leaf("counterparty.is_new", "eq", True)
-    if re.search(r"\bpayee\b.*\b(?:confirmed|known)\b.*\bfraud", wording):
-        return leaf("counterparty.confirmed_fraud", "eq", True)
-    if re.search(r"\b(?:sent|transfer) by (npsb|beftn|rtgs|internal)\b", wording):
-        return leaf("event.rail", "eq", re.search(r"\b(npsb|beftn|rtgs|internal)\b", wording)[1].upper())
-
-    windows = re.findall(r"\b(\d+)\s+minutes?\b", wording)
-    window = int(windows[-1]) if windows else None
-    name = None
-    comparison_text = wording
-    if re.search(r"\bsim\b.*\bswap", wording):
-        name = "f.mins_since_sim_swap"
-    elif "failed to log in" in wording or "failed login" in wording:
-        name = "f.failed_25m" if window == 25 else f"f.failed_logins_{window}m"
-        comparison_text = re.sub(r"\b(?:in|during|over) (?:the )?(?:last )?\d+ minutes?.*$", "", wording)
-    elif "outgoing payment" in wording:
-        name = "f.out_cnt_60m" if window == 60 else f"f.out_count_{window}m"
-        if "sum" in wording or "total amount" in wording:
-            name = f"f.out_sum_{window}m"
-            if window == 30 and ("including this" in wording or "current event counts" in wording):
-                name = "f.out_sum_30m_inc"
-        comparison_text = re.sub(r"\b(?:in|during|over) (?:the )?(?:last )?\d+ minutes?.*$", "", wording)
-    else:
-        subject = re.sub(r"^(?:the |this )", "", wording)
-        for phrase in sorted(SIMPLE_FACTS, key=len, reverse=True):
-            if re.match(re.escape(phrase) + r"\b", subject):
-                name = SIMPLE_FACTS[phrase]
-                break
-    if name is None:
-        raise ValueError("Unrecognized fact wording")
-    if name not in GRADED_FACTS and not name.startswith("event."):
-        name = "undefined." + name
+    wording = dequote(text).casefold().replace("’", "'")
+    name = resolve(wording)
+    literals = [json.loads(m[0]) for m in re.finditer(r'"(?:[^"\\]|\\.)*"', text)]
     if "is missing or null" in wording:
         return leaf(name, "is_missing", None)
-    literals = [json.loads(match[0]) for match in re.finditer(r'"(?:[^"\\]|\\.)*"', text)]
+    if name == "undefined.fact":
+        for candidate, names in ENUMS.items():
+            if any(re.search(rf"\b{re.escape(word)}\b", wording) for word in names):
+                name = candidate
+                break
+    enums = ENUMS.get(name, {})
     for phrase, op in (("contains any", "contains_any"), ("is none of", "not_in"), ("is one of", "in")):
-        if phrase in wording and (literals or "empty list" in wording):
-            return leaf(name, op, literals)
+        if phrase in wording:
+            values = []
+            if "empty list" not in wording:
+                tail = text[re.search(phrase, text, re.I).end():]
+                choices = "|".join(map(re.escape, sorted(enums, key=len, reverse=True)))
+                pattern = r'"(?:[^"\\]|\\.)*"|(?<!\w)-?\d+(?!\w)|\b(?:true|false|null)\b'
+                if choices:
+                    pattern += rf"|\b(?:{choices})\b"
+                for match in re.finditer(pattern, tail, re.I):
+                    token = match[0]
+                    if token.casefold() in enums:
+                        values.append(enums[token.casefold()])
+                    else:
+                        values.append(json.loads(token if token.startswith('"') else token.lower()))
+            return leaf(name, op, values)
+
+    comparisons = []
     for pattern, op in COMPARISONS:
-        match = re.search(pattern, comparison_text)
-        if match:
-            return leaf(name, op, int(match[1]))
-    equality = re.search(r"\b(is not equal to|is something other than|equals|is equal to|is)\s+(?:the (?:number|string) )?(-?\d+|true|false|null|\"\"|[a-z]+)\s*$", wording)
+        for match in re.finditer(pattern, wording):
+            if op == "gt" and wording[:match.start()].endswith("no "):
+                continue
+            comparisons.append((match.start(), op, int(match[1])))
+    # Feature definitions can contain their own amount threshold.
+    if len(comparisons) > 1 and name in ("f.dev_big_60m", "f.small_card_10m"):
+        threshold = 10000 if name == "f.dev_big_60m" else 100
+        comparisons = [item for item in comparisons if item[2] != threshold] or comparisons
+    if comparisons and name != "event.customer.age_band":
+        _, op, value = max(comparisons)
+        return leaf(name, op, value)
+
+    op = "neq" if re.search(r"is not equal to|is something other than", wording) else "eq"
+    if literals:
+        return leaf(name, op, literals[-1])
+    if name == "event.customer.age_band":
+        band = re.search(r"\b(18-25|26-35|36-45|46-59|60(?:\+| or more))", wording)
+        if band:
+            return leaf(name, op, "60+" if band[1].startswith("60") else band[1])
+    equality = re.search(r"\b(?:equal to|other than|equals|is|was|of|exactly)\s+(?:the (?:number|string|boolean) )?(-?\d+|true|false|null)(?: taka| times?| minutes?)?$", wording)
     if equality:
-        token = equality[2]
-        if token == '""':
-            value = literals[-1]
-        elif re.fullmatch(r"-?\d+|true|false|null", token):
-            value = json.loads(token)
-        elif value_for_enum := {
-            "event.rail": {"npsb", "beftn", "rtgs", "internal"},
-            "event.customer.segment": {"student", "salaried", "business", "elderly", "general"},
-        }.get(name):
-            if token not in value_for_enum:
-                raise ValueError("Unknown enum value")
-            value = token.upper()
-        else:
-            raise ValueError("Unrecognized comparison value")
-        return leaf(name, "neq" if equality[1] in ("is not equal to", "is something other than") else "eq", value)
+        return leaf(name, op, json.loads(equality[1]))
+    if name in ("counterparty.is_new", "counterparty.confirmed_fraud", "txn.geo_is_home"):
+        return leaf(name, op, not bool(re.search(r"\b(?:not|away from|outside)\b", wording) and op == "eq"))
+    for phrase, value in enums.items():
+        if re.search(rf"\b{re.escape(phrase)}\b", wording):
+            return leaf(name, op, value)
     raise ValueError("Unrecognized comparison")
 
 
@@ -144,25 +128,33 @@ def split_group(text, separator):
 
 def local_condition(text):
     text = text.strip(" ,:;.")
+    text = re.sub(r"^(?:two|three|four|five|all) (?:of these )?things(?: come together| are true)?:\s*", "", text, flags=re.I)
     text = re.sub(r"^(?:and\s+(?:on top of both of those\s+)?)+", "", text, flags=re.I)
     wording = text.casefold()
     if wording.startswith("it is not the case that "):
         return {"not": local_condition(text[len("it is not the case that "):])}
-    if "empty list of conditions" in wording:
+    if text.startswith("(") and text.endswith(")") and ") and (" not in wording and ") or (" not in wording:
+        return local_condition(text[1:-1])
+    if re.match(r"(?:all|any).*?empty list of conditions", wording):
         return {"any" if wording.startswith("any") else "all": []}
     for prefix in ("both ", "either ", "all of these:", "any one of these:"):
         if wording.startswith(prefix):
             operator = "any" if prefix.startswith(("either", "any")) else "all"
-            separator = r"\s+and\s+" if operator == "all" else r"\s+or\s+(?!(?:more|less)\b)"
+            separator = r"\s+and\s+(?!null\b)" if operator == "all" else r"\s+or\s+(?!(?:more|less|null)\b)"
             if prefix.endswith(":"):
                 separator = rf"(?:{separator}|[,;]\s*)"
-            parts = split_group(text[len(prefix):], separator)
+            parts = split_group(text[len(prefix):].strip(), separator)
+            parts = [re.sub(r"^(?:and|or)\s+", "", part.strip(), flags=re.I) for part in parts if part.strip()]
             if len(parts) < 2:
                 raise ValueError("Incomplete condition group")
             return {operator: [local_condition(part) for part in parts]}
     parts = split_group(text, r",\s*(?=(?:and\b|either\b|both\b|the\b|it\b|this\b))")
-    if len(parts) == 1 and "either" not in wording and "both" not in wording:
+    if len(parts) == 1:
         parts = split_group(text, r"\s+and\s+(?!null\b)")
+    if len(parts) == 1:
+        alternatives = split_group(text, r"\s+or\s+(?!(?:more|less|null)\b)")
+        if len(alternatives) > 1 and not re.search(r"one of|none of|contains any|city or district|transfers? or (?:mfs|logins?)|logins? or transfers?|card payments? or bill payments?", wording):
+            return {"any": [local_condition(part) for part in alternatives]}
     if len(parts) > 1:
         return {"all": [local_condition(part) for part in parts]}
     return local_leaf(text)
@@ -176,14 +168,16 @@ def offline_rule(text):
     if not outcome or not stop:
         raise ValueError("Missing an outcome or stop instruction")
     if masked[:outcome.start()].strip():
-        condition = re.sub(r"^\s*if\s+", "", text[:outcome.start()], flags=re.I)
-        condition = re.sub(r"\bthen\s*$", "", condition, flags=re.I)
+        condition = re.sub(r"^\s*(?:if|when|whenever)\s+", "", text[:outcome.start()], flags=re.I)
+        condition = re.sub(r"\b(?:then|then please)\s*$", "", condition, flags=re.I)
         outcome_words = masked[outcome.start():]
     else:
         start = re.search(r"\b(?:when|if)\s+(?:\w+ things come together:\s*)?", masked, re.I)
         if start is None:
             raise ValueError("Missing condition")
         condition = re.sub(r"[.]?\s*(?:once that matches,|and)\s*$", "", text[start.end():stop.start()], flags=re.I)
+        if stop.start() < start.start():
+            condition = text[start.end():]
         outcome_words = masked[:start.start()]
     reasons = [code for phrase, code in REASONS.items() if phrase in outcome_words.casefold()]
     if len(reasons) != 1:

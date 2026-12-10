@@ -19,7 +19,7 @@ Run one process and one replica. Each process owns its sessions, and a restart c
 
 ## Rule compilation
 
-The local parser translates common clauses, including the public Night 0 rules, without an API key. To handle the wider range of English in the rule-language specification, set these environment variables for an OpenAI-compatible chat completions endpoint:
+The deployed service uses a local English parser without an API key. It recognizes the published history feature families, comparisons, quoted literals, and grouped conditions. New phrasing can still fail to compile or be interpreted incorrectly. To handle the wider range of English in the rule-language specification, set these environment variables for an OpenAI-compatible chat completions endpoint:
 
 | Variable | Purpose |
 | --- | --- |
@@ -47,13 +47,14 @@ The RUET CSE Fest organizers supplied the problem statement, rule-language refer
 
 ## Deployment and submission
 
-For a container host, build the included Dockerfile and expose the host-assigned `PORT`. Select an always-on service with one replica. Keep the same deployment running until 14 December 2026 at 10:00 PM Bangladesh time, the longer window stated in the official rulebook.
+For a container host, build the included Dockerfile and expose the host-assigned `PORT`. The Render Free deployment uses one replica and one worker. Idle spin-down and restarts clear active session state. Keep the same deployment running until 14 December 2026 at 10:00 PM Bangladesh time, the longer window stated in the official rulebook.
 
 Before submission, replay the public fixture against the deployed HTTPS URL and verify the lightweight contract checks locally:
 
 ```sh
-python tests/night_0.py --base-url https://YOUR-API-HOST
+python tests/night_0.py --base-url https://night-watch-brainforge.onrender.com
 python tests/contract.py
+python -m unittest discover -s tests -v
 ```
 
 The team leader submits the Team ID, public HTTPS base URL, GitHub repository URL, deployed commit hash, and explanation video by 10 December 2026 at 10:00 PM Bangladesh time. The repository must be public or shared with the organizers after the deadline.

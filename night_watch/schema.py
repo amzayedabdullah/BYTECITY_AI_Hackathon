@@ -112,3 +112,7 @@ def validate_accounts(event, balances):
     if kind == "TRANSFER" and event["rail"] == "INTERNAL":
         if event["counterparty"]["account_id"] not in balances:
             raise Invalid("UNKNOWN_ACCOUNT")
+
+def event_fields(event):
+    """Keep extra payload keys out of feature computation, even on earlier events."""
+    return {key: event[key] for key in ENVELOPE.keys() | EVENTS[event["type"]].keys() if key in event}

@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 
 from .facts import GRADED_FACTS, IN, OUT, fact, stamp
 from .rules import RANK, Ruleset, compile_rules, matches
-from .schema import Invalid, validate, validate_accounts
+from .schema import Invalid, event_fields, validate, validate_accounts
 
 app = FastAPI()
 sessions = {}
@@ -194,7 +194,16 @@ async def decide(request: Request):
 
     try:
         validate(event)
+        event = event_fields(event)
         night = sessions.get(event["session_id"])
+        if event["type"] in ("SESSION_START", "RULES_UPDATE"):
+            rules = event.get("config", event)["rules"]
+            if "default" not in rules or "rules" not in rules or "version" not in rules:
+                raise Invalid("MISSING_FIELD")
+            if not isinstance(rules["rules"], list) or not isinstance(rules["default"], dict):
+                raise Invalid("INVALID_FIELD")
+            if not {"decision", "reason"} <= rules["default"].keys():
+                raise Invalid("MISSING_FIELD")
         if night is None:
             if event["type"] != "SESSION_START":
                 raise Invalid("UNKNOWN_SESSION")
