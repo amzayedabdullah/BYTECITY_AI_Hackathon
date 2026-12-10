@@ -39,7 +39,7 @@ With the server running, replay Night 0, including the concurrent out-of-order w
 python tests/night_0.py
 ```
 
-The replay checks HTTP statuses and response fields. Explanations are checked for nonempty text, as the problem allows free wording.
+The replay checks HTTP statuses and response fields. Explanations are checked for non-empty text, as the problem allows free wording.
 
 ## Credits
 
@@ -47,7 +47,7 @@ The RUET CSE Fest organizers supplied the problem statement, rule-language refer
 
 ## Deployment and submission
 
-For a container host, build the included Dockerfile and expose the host-assigned `PORT`. The Render Free deployment uses one replica and one worker. Idle spin-down and restarts clear active session state. Keep the same deployment running until 14 December 2026 at 10:00 PM Bangladesh time, the longer window stated in the official rulebook.
+For a container host, build the included Dockerfile and expose the host-assigned `PORT`. The Render Free deployment uses one replica and one worker.
 
 Before submission, replay the public fixture against the deployed HTTPS URL and verify the lightweight contract checks locally:
 
@@ -56,5 +56,3 @@ python tests/night_0.py --base-url https://night-watch-brainforge.onrender.com
 python tests/contract.py
 python -m unittest discover -s tests -v
 ```
-
-The team leader submits the Team ID, public HTTPS base URL, GitHub repository URL, deployed commit hash, and explanation video by 10 December 2026 at 10:00 PM Bangladesh time. The repository must be public or shared with the organizers after the deadline.
