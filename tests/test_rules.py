@@ -83,3 +83,14 @@ class LanguageTests(unittest.TestCase):
         self.assertTrue(matches(condition, {"event.amount": 50, "event.memo": "CAFE\u0301 AND TEA"}))
         self.assertFalse(matches(condition, {"event.amount": 49, "event.memo": "ফোন"}))
 
+
+    def test_lists_inside_groups(self):
+        node = local_condition('all of these: the amount is at least 10, the memo contains any of these, ignoring case: "bonus", "cash"')
+        self.assertEqual(len(node["all"]), 2)
+        self.assertTrue(matches(node, {"event.amount": 15000, "event.memo": "invest bonus"}))
+        self.assertFalse(matches(node, {"event.amount": 15000, "event.memo": "rent"}))
+        self.assertEqual(local_condition("the amount is one of 10, 20 and 15000")["value"], [10, 20, 15000])
+
+    def test_inclusive_window_clause(self):
+        node = local_condition("the number of different accounts that sent transfers to the same payee in the 60 minutes before this event, the current event also counts if it qualifies, is at least 1")
+        self.assertEqual(node, {"fact": "f.senders_to_cp_60m", "op": "gte", "value": 1})

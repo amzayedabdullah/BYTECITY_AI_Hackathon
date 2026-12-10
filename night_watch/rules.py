@@ -108,21 +108,25 @@ def local_leaf(text):
     raise ValueError("Unrecognized comparison")
 
 
+# Only split connectors between predicates. Mask literal contents, parenthetical
+# event lists, and punctuation that belongs to a single feature or value list.
 def split_group(text, separator):
-    tokens = re.split(r'("(?:[^"\\]|\\.)*"|[()])', text)
-    depth = 0
-    parts = [""]
-    for token in tokens:
-        if token == "(":
-            depth += 1
-        elif token == ")":
-            depth -= 1
-        if depth or token in ("(", ")") or token.startswith('"'):
-            parts[-1] += token
-            continue
-        fragments = re.split(separator, token, flags=re.I)
-        parts[-1] += fragments[0]
-        parts.extend(fragments[1:])
+    masked = re.sub(r'"(?:[^"\\]|\\.)*"', lambda m: "@" * len(m[0]), text)
+    masked = re.sub(r"\([^()]*\)", lambda m: "@" * len(m[0]), masked)
+    protected = (
+        r",\s*ignoring case\b",
+        r",\s*the current event (?:also counts|does not count)[^,;]*,",
+        r"(?:,|\band\b|\bor\b)\s*(?=@|-?\d+\b|true\b|false\b|null\b)",
+        r",\s*which is (?:never|always) true",
+    )
+    for pattern in protected:
+        masked = re.sub(pattern, lambda m: " " + "_" * (len(m[0]) - 1), masked, flags=re.I)
+    parts = []
+    start = 0
+    for match in re.finditer(separator, masked, re.I):
+        parts.append(text[start:match.start()])
+        start = match.end()
+    parts.append(text[start:])
     return parts
 
 
